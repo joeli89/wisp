@@ -105,6 +105,7 @@ struct ToolbarView: View {
     private func tipText(for id: String) -> String? {
         switch id {
         case "record":   return controller.isRecording ? "Stop recording" : "Record"
+        case "discard":  return "Discard recording"
         case "camera":   return controller.enableCamera ? "Camera on" : "Camera off"
         case "mic":      return controller.enableMicrophone ? "Mic on" : "Mic off"
         case "bg":       return "Background"
@@ -122,15 +123,25 @@ struct ToolbarView: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: notchHeight)
             if controller.isRecording {
-                HStack(spacing: 14) {
+                ZStack {
+                    HStack {
+                        discardButton
+                        Spacer()
+                        recordButton
+                    }
+                    .padding(.horizontal, 8)
+
                     Text(controller.elapsedString)
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(.white)
-                    if controller.enableMicrophone {
-                        MicrophonePulse(level: controller.microphoneLevel)
-                    }
-                    recordButton
+                        .frame(width: 50)
+                        .overlay(alignment: .trailing) {
+                            if controller.enableMicrophone {
+                                MicrophonePulse(level: controller.microphoneLevel)
+                                    .offset(x: 17)
+                            }
+                        }
                 }
                 .frame(height: 44)
             } else {
@@ -140,15 +151,19 @@ struct ToolbarView: View {
                     expanded.toggle()
                     if !expanded { showSources = false }
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 5) {
                         if controller.isRecording || controller.isCompressing {
                             Text(controller.isRecording ? controller.elapsedString : "SAVING \(Int(controller.compressionProgress * 100))%")
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .monospacedDigit()
                         } else {
-                            WispDotMark()
-                                .scaleEffect(0.78)
-                                .opacity(0.75)
+                            WispAuraMark(expanded: expanded)
+                            if expanded {
+                                Text("Wisp")
+                                    .font(.custom("JetBrainsMono-Medium", size: 13))
+                                    .tracking(-0.35)
+                                    .transition(.opacity.combined(with: .offset(x: -4)))
+                            }
                         }
                     }
                     .foregroundStyle(.white)
@@ -232,6 +247,22 @@ struct ToolbarView: View {
     }
 
     // MARK: - Subviews
+
+    private var discardButton: some View {
+        Button {
+            Task { await controller.cancel() }
+        } label: {
+            Image(systemName: "trash")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white.opacity(hovered == "discard" ? 1 : 0.55))
+                .frame(width: 42, height: 42)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Discard recording")
+        .onHover { inside in hovered = inside ? "discard" : nil }
+        .background(frameTracker(id: "discard"))
+    }
 
     private var recordButton: some View {
         Button {
@@ -406,41 +437,49 @@ struct ToolbarView: View {
 
     private var backgroundPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Background").font(.headline)
-
             let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
             var options: [BackgroundOption] {
-                var list = BackgroundOption.presets
-                if controller.background.id == "custom" { list.append(controller.background) }
-                return list
-            }
-
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(options) { option in
-                    let selected = controller.background.id == option.id
-                    Button {
-                        controller.background = option
-                    } label: {
-                        option.swatch
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 50)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(
-                                        selected ? Color.accentColor : Color.primary.opacity(0.2),
-                                        lineWidth: selected ? 2.5 : 1
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(controller.isRecording)
-                }
+                BackgroundOption.presets + controller.savedBackgrounds
             }
 
             HStack {
+                Text("Background").font(.headline)
                 Spacer()
-                Button("Custom image…") { controller.chooseBackgroundImage() }
+                Text("\(options.count) options")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(options) { option in
+                        let selected = controller.background.id == option.id
+                        Button {
+                            controller.background = option
+                        } label: {
+                            option.swatch
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 50)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(
+                                            selected ? Color.accentColor : Color.primary.opacity(0.2),
+                                            lineWidth: selected ? 2.5 : 1
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(option.name)
+                        .disabled(controller.isRecording)
+                    }
+                }
+            }
+            .frame(height: 260)
+
+            HStack {
+                Spacer()
+                Button("Add image…") { controller.chooseBackgroundImage() }
                     .disabled(controller.isRecording)
             }
 
@@ -499,27 +538,41 @@ struct ToolbarView: View {
     }
 }
 
-private struct WispDotMark: View {
-    private let glyphs = [
-        ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-        ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
-        ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-        ["11110", "10001", "10001", "11110", "10000", "10000", "10000"]
-    ]
+private struct WispAuraMark: View {
+    var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Canvas { context, _ in
-            for (letter, rows) in glyphs.enumerated() {
-                for (row, bits) in rows.enumerated() {
-                    for (column, bit) in bits.enumerated() where bit == "1" {
-                        let dot = CGRect(x: CGFloat(letter * 6 + column) * 2,
-                                         y: CGFloat(row) * 2, width: 1.4, height: 1.4)
-                        context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(0.9)))
-                    }
-                }
-            }
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            let phase = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: 12) / 12
+            let angle = phase * 2 * .pi
+            let horizontal = Float(sin(angle))
+            let vertical = Float(cos(angle))
+            let points: [SIMD2<Float>] = [
+                [0, 0], [0.5 + horizontal * 0.18, 0], [1, 0],
+                [0, 0.5 + vertical * 0.18],
+                [0.5 + horizontal * 0.24, 0.5 + vertical * 0.22],
+                [1, 0.5 - vertical * 0.18],
+                [0, 1], [0.5 - horizontal * 0.2, 1], [1, 1]
+            ]
+
+            MeshGradient(width: 3, height: 3, points: points, colors: [
+                Color(red: 0.06, green: 0.12, blue: 0.25),
+                Color(red: 0.12, green: 0.24, blue: 0.46),
+                Color(red: 0.08, green: 0.13, blue: 0.25),
+                Color(red: 0.12, green: 0.35, blue: 0.9),
+                Color(red: 1, green: 196.0 / 255.0, blue: 1),
+                Color(red: 0.25, green: 0.58, blue: 1),
+                Color(red: 0.25, green: 0.58, blue: 1),
+                Color(red: 0.75, green: 0.9, blue: 1),
+                Color(red: 0.12, green: 0.35, blue: 0.9)
+            ], smoothsColors: true)
+                .blur(radius: expanded ? 1 : 1.5)
+                .clipShape(Capsule())
         }
-        .frame(width: CGFloat(glyphs.count * 12 - 2), height: 14)
+        .frame(width: expanded ? 16 : 52, height: expanded ? 16 : 10)
+        .offset(y: expanded ? 0 : -3)
         .accessibilityLabel("Wisp")
     }
 }

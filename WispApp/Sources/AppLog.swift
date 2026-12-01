@@ -7,7 +7,8 @@ import os
 ///
 /// Log file: ~/Library/Logs/Wisp/Wisp.log
 enum AppLog {
-    private static let logger = Logger(subsystem: "com.mercury.Mercury", category: "recording")
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.joeli.wisp",
+                                       category: "recording")
 
     static let fileURL: URL = {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]

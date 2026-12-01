@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Local HEVC post-compression, preserving the captured resolution and frame rate.
@@ -265,3 +266,4 @@ final class FFmpegCompressor: @unchecked Sendable {
         }
     }
 }
+#endif

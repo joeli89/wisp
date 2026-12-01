@@ -9,6 +9,11 @@ final class ScreenCaptureManager: NSObject, SCStreamOutput, SCStreamDelegate {
     private let videoQueue = DispatchQueue(label: "com.wisp.capture.video")
     private let audioQueue = DispatchQueue(label: "com.wisp.capture.audio")
 
+    var repeatVideoFrames = false
+    private var frameTimer: DispatchSourceTimer?
+    private var latestFrame: CMSampleBuffer?
+    private var frameClockOffset: CMTime?
+
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onSystemAudio: ((CMSampleBuffer) -> Void)?
     var onMic: ((CMSampleBuffer) -> Void)?
@@ -89,12 +94,36 @@ final class ScreenCaptureManager: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         self.stream = stream
         try await stream.startCapture()
+        if repeatVideoFrames {
+            let timer = DispatchSource.makeTimerSource(queue: videoQueue)
+            timer.schedule(deadline: .now(), repeating: 1.0 / Double(fps))
+            timer.setEventHandler { [weak self] in
+                guard let self, let frame = self.latestFrame, let offset = self.frameClockOffset else { return }
+                let pts = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), offset)
+                var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+                                               presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+                var copy: CMSampleBuffer?
+                if CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault,
+                    sampleBuffer: frame, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                    sampleBufferOut: &copy) == noErr, let copy {
+                    self.onVideo?(copy)
+                }
+            }
+            frameTimer = timer
+            timer.resume()
+        }
 
     }
 
     func stop() async {
         guard let stream else { return }
+        frameTimer?.cancel()
+        frameTimer = nil
         try? await stream.stopCapture()
+        videoQueue.sync {
+            latestFrame = nil
+            frameClockOffset = nil
+        }
         self.stream = nil
     }
 
@@ -113,7 +142,15 @@ final class ScreenCaptureManager: NSObject, SCStreamOutput, SCStreamDelegate {
         switch type {
         case .screen:
             guard CMSampleBufferGetImageBuffer(sampleBuffer) != nil, isComplete(sampleBuffer) else { return }
-            onVideo?(sampleBuffer)
+            if repeatVideoFrames {
+                latestFrame = sampleBuffer
+                if frameClockOffset == nil {
+                    frameClockOffset = CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+                                                      CMClockGetTime(CMClockGetHostTimeClock()))
+                }
+            } else {
+                onVideo?(sampleBuffer)
+            }
         case .audio:
             onSystemAudio?(sampleBuffer)
         case .microphone:

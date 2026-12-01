@@ -28,6 +28,13 @@ struct ContentView: View {
                 .padding(6)
             }
 
+            HStack(spacing: 4) {
+                Toggle("Auto zoom", isOn: $controller.autoZoom)
+                    .disabled(controller.isRecording || controller.captureSource == .phone)
+                helpHint("Zoom towards clicks and gently follow the pointer near the edges. Ease back out when the pointer rests. Available for screen and window recordings.")
+                Spacer()
+            }
+
             GroupBox("Output") {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -64,6 +71,7 @@ struct ContentView: View {
                         .pickerStyle(.segmented)
                         .disabled(controller.isRecording || controller.captureSource == .phone)
                     }
+                    #if DEBUG
                     if controller.ffmpegAvailable {
                         Divider()
 
@@ -88,6 +96,7 @@ struct ContentView: View {
                             }
                         }
                     }
+                    #endif
                 }
                 .padding(6)
             }

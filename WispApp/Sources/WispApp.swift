@@ -5,8 +5,11 @@ struct WispApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     var body: some Scene {
-        // No visible window — the floating toolbar is created by AppDelegate.
-        Settings { EmptyView() }
+        // The floating toolbar is created by AppDelegate.
+        Settings {
+            ContentView()
+                .environmentObject(delegate.controller)
+        }
     }
 }
 
@@ -20,10 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let sourceFlyout = SourceFlyoutController()
     let cameraPreview = CameraPreviewController()
     let phonePreview = PhonePreviewController()
+    let pointerState = NotchPointerState()
     private var panel: FloatingPanel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-    let pointerState = NotchPointerState()
         controller.cameraPreview = cameraPreview
         controller.phonePreview = phonePreview
 
@@ -37,11 +40,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       compactWidth: notchWidth + 4, notchHeight: screen?.safeAreaInsets.top ?? 0,
                                       onShelfSizeChange: { [weak self] size in
                                           DispatchQueue.main.async { self?.panel?.interactionSize = size }
+                                      }, onInteractionModeChange: { [weak self] active in
+                                          self?.panel?.usesCompactInteractionRegion = !active
                                       })
             .environmentObject(controller)
             .environmentObject(tooltipController)
-                                      }, onInteractionModeChange: { [weak self] active in
-                                          self?.panel?.usesCompactInteractionRegion = !active
             .environmentObject(statusController)
             .environmentObject(sourceFlyout)
 
@@ -51,10 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hosting.setContentCompressionResistancePriority(.required, for: .vertical)
 
         let panel = FloatingPanel(contentView: hosting)
+        panel.pointerState = pointerState
         self.panel = panel
 
         let size = CGSize(width: 524, height: (screen?.safeAreaInsets.top ?? 0) + 540)
-        panel.pointerState = pointerState
         panel.compactInteractionSize = CGSize(width: notchWidth + 28, height: (screen?.safeAreaInsets.top ?? 0) + 20)
         panel.interactionSize = panel.compactInteractionSize
         positionPanel(panel, size: size)

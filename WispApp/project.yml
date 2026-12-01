@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     PRODUCT_NAME: Wisp
     # Stable code signing so macOS TCC grants (Screen Recording, Camera, Mic)
@@ -26,6 +26,8 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      - path: Fonts
+        type: folder
       # Folder reference: copied verbatim into Resources/Backgrounds and
       # enumerated at runtime by Background.swift. Drop an image in, it shows up.
       - path: ../Backgrounds
@@ -41,3 +43,34 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         SWIFT_STRICT_CONCURRENCY: minimal
         SWIFT_VERSION: "5.0"
+      configs:
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: com.joeli.wisp
+
+  WispAppStore:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Sources
+        excludes:
+          - Tapestries/**
+      - path: Assets.xcassets
+      - path: Fonts
+        type: folder
+      - path: ../AppStoreBackgrounds
+        name: Backgrounds
+        type: folder
+    settings:
+      base:
+        PRODUCT_NAME: Wisp
+        PRODUCT_BUNDLE_IDENTIFIER: com.joeli.wisp
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: Wisp.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: WISP_APP_STORE

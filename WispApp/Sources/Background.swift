@@ -27,12 +27,48 @@ struct BackgroundOption: Identifiable, Hashable {
         [none] + bundledImages()
     }()
 
+    static var savedDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Wisp/Backgrounds", isDirectory: true)
+    }
+
+    static func savedImages() -> [BackgroundOption] {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: savedDirectory, includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])) ?? []
+        return urls.filter { imageExtensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            .map { BackgroundOption(id: "saved:\($0.lastPathComponent)",
+                                    name: displayName(for: $0), style: .image($0)) }
+    }
+
+    static func saveImage(_ source: URL) throws -> BackgroundOption {
+        let dir = savedDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stem = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension.lowercased()
+        var destination = dir.appendingPathComponent(source.lastPathComponent)
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: destination.path) {
+            destination = dir.appendingPathComponent("\(stem) \(suffix).\(ext)")
+            suffix += 1
+        }
+        try FileManager.default.copyItem(at: source, to: destination)
+        return BackgroundOption(id: "saved:\(destination.lastPathComponent)",
+                                name: displayName(for: destination), style: .image(destination))
+    }
+
     private static let imageExtensions: Set<String> =
         ["jpg", "jpeg", "png", "heic", "heif", "tiff"]
 
     private static func bundledImages() -> [BackgroundOption] {
+#if WISP_APP_STORE
+        let folder = "AppStoreBackgrounds"
+#else
+        let folder = "Backgrounds"
+#endif
         guard let dir = Bundle.main.resourceURL?
-                .appendingPathComponent("Backgrounds", isDirectory: true),
+                .appendingPathComponent(folder, isDirectory: true),
               let urls = try? FileManager.default.contentsOfDirectory(
                   at: dir, includingPropertiesForKeys: nil,
                   options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])
@@ -71,10 +107,6 @@ struct BackgroundOption: Identifiable, Hashable {
             .joined(separator: " ")
     }
 
-    /// A custom background from a user-picked image file.
-    static func custom(_ url: URL) -> BackgroundOption {
-        .init(id: "custom", name: "Custom", style: .image(url))
-    }
 }
 
 /// Amount of empty space around the inset screen content.

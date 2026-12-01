@@ -103,23 +103,34 @@ final class RecordingController: ObservableObject {
     /// Fraction of the frame width used for the camera bubble (0.10 = S, 0.13 = M, 0.20 = L).
     @Published var cameraWidthFraction: CGFloat = 0.13
 
+    @Published var autoZoom = UserDefaults.standard.bool(forKey: "autoZoom") {
+        didSet { UserDefaults.standard.set(autoZoom, forKey: "autoZoom") }
+    }
+    private var zoomMonitor: Any?
+
     @Published var recordingQuality: RecordingQuality = .balanced
     var fps: Int { recordingQuality.fps }
     @Published var captureScale: CaptureScale = .uhd
 
-    // Preserve capture detail, then optimize the finished file when FFmpeg is installed.
+    #if DEBUG
     @Published var compressOutput = false
     let ffmpegAvailable = FFmpegCompressor.isAvailable
     @Published var compressionQuality: FFmpegCompressor.Quality = .medium
+    #endif
     @Published var isCompressing = false
     @Published var compressionProgress: Double = 0
 
     // Background compositing (Screen Studio-style)
     @Published var layout: FrameLayout = .fullWidth
-    @Published var background: BackgroundOption = .none
+    @Published var savedBackgrounds: [BackgroundOption] = BackgroundOption.savedImages()
+    @Published var background: BackgroundOption = .none {
+        didSet { UserDefaults.standard.set(background.id, forKey: "selectedBackgroundID") }
+    }
     @Published var outputFolder: URL = FileManager.default
         .urls(for: .moviesDirectory, in: .userDomainMask).first
         ?? FileManager.default.homeDirectoryForCurrentUser
+    private var scopedOutputFolder: URL?
+    private static let outputFolderBookmarkKey = "outputFolderBookmark"
 
     // Runtime state
     @Published var isRecording = false
@@ -143,7 +154,9 @@ final class RecordingController: ObservableObject {
     private var writer: MovieWriter?
     private var timer: Timer?
     private var startDate: Date?
+    #if DEBUG
     private var activeCompressor: FFmpegCompressor?
+    #endif
     /// Where the finished file should end up (compression may route through temp).
     private var pendingFinalURL: URL?
     private let countdown = CountdownController()
@@ -152,6 +165,25 @@ final class RecordingController: ObservableObject {
     @Published var isCountingDown = false
 
     init() {
+        if let bookmark = UserDefaults.standard.data(forKey: Self.outputFolderBookmarkKey) {
+            var stale = false
+            if let folder = try? URL(resolvingBookmarkData: bookmark,
+                                     options: .withSecurityScope,
+                                     relativeTo: nil,
+                                     bookmarkDataIsStale: &stale),
+               folder.startAccessingSecurityScopedResource() {
+                outputFolder = folder
+                scopedOutputFolder = folder
+                if stale, let refreshed = try? folder.bookmarkData(options: .withSecurityScope,
+                                                                    includingResourceValuesForKeys: nil,
+                                                                    relativeTo: nil) {
+                    UserDefaults.standard.set(refreshed, forKey: Self.outputFolderBookmarkKey)
+                }
+            }
+        }
+        let selectedID = UserDefaults.standard.string(forKey: "selectedBackgroundID")
+        background = (BackgroundOption.presets + savedBackgrounds)
+            .first { $0.id == selectedID } ?? .none
         phoneManager.onDevicesChanged = { [weak self] in
             Task { @MainActor in self?.refreshPhones() }
         }
@@ -487,7 +519,7 @@ final class RecordingController: ObservableObject {
         Microphone:    \(useMic ? "on" : "off")
         \(captureSource == .phone ? "iPhone audio: " : "System audio: ") \(useSystemAudio ? "on" : "off")
         Background:    \(background.name)
-        FFmpeg:        \(compressOutput ? compressionQuality.rawValue : (ffmpegAvailable ? "off" : "not installed"))
+        Encoder:       Native HEVC
         """)
 
         do {
@@ -548,6 +580,7 @@ final class RecordingController: ObservableObject {
             switch captureSource {
             case .display, .window:
                 let screen = ScreenCaptureManager()
+                screen.repeatVideoFrames = autoZoom
                 screen.onVideo = videoSink
                 screen.onSystemAudio = { [weak self] sb in self?.mixer?.append(sb, from: .system) }
                 screen.onMic = { [weak self] sb in self?.mixer?.append(sb, from: .mic) }
@@ -588,6 +621,7 @@ final class RecordingController: ObservableObject {
             }
 
             isRecording = true
+            startZoomTracking(displayID: selectedDisplay?.displayID)
             startDate = Date()
             elapsed = 0
             microphoneLevel = 0
@@ -658,11 +692,15 @@ final class RecordingController: ObservableObject {
             let rawSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
             AppLog.log("Raw file:      \(AppLog.size(rawSize)) written")
             let finalURL = pendingFinalURL ?? url
+            #if DEBUG
             if compressOutput && ffmpegAvailable {
                 await compressFile(url, to: finalURL, rawSize: rawSize)
             } else {
                 await optimizeNativeFile(url, to: finalURL)
             }
+            #else
+            await optimizeNativeFile(url, to: finalURL)
+            #endif
         case .failure(let error):
             status = "Save failed: \(error.localizedDescription)"
             AppLog.log("Save FAILED:    \(error.localizedDescription)\n═════════════════════════════════════")
@@ -701,6 +739,7 @@ final class RecordingController: ObservableObject {
         compressionProgress = 0
     }
 
+    #if DEBUG
     private func compressFile(_ input: URL, to output: URL, rawSize: Int) async {
         isCompressing = true
         compressionProgress = 0
@@ -749,6 +788,7 @@ final class RecordingController: ObservableObject {
         isCompressing = false
         compressionProgress = 0
     }
+    #endif
 
     private func handleUnexpectedStop(_ error: Error) {
         guard isRecording else { return }
@@ -756,7 +796,41 @@ final class RecordingController: ObservableObject {
         Task { await stop() }
     }
 
+    private func startZoomTracking(displayID: CGDirectDisplayID?) {
+        guard autoZoom, captureSource != .phone else { return }
+        let windowID = pickedWindowID
+        let source = captureSource
+        var lastMovement: TimeInterval = 0
+        zoomMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .mouseMoved, .leftMouseDragged]) { [weak self] event in
+            guard let self, self.isRecording, let point = event.cgEvent?.location else { return }
+            let isClick = event.type == .leftMouseDown
+            if !isClick {
+                guard event.timestamp - lastMovement >= 1.0 / 30 else { return }
+                lastMovement = event.timestamp
+            }
+            let bounds: CGRect
+            if source == .display, let displayID {
+                bounds = CGDisplayBounds(displayID)
+            } else if source == .window, let windowID,
+                      let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]],
+                      let dictionary = windows.first?[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: dictionary) {
+                bounds = rect
+            } else { return }
+            guard bounds.width > 0, bounds.height > 0, bounds.contains(point) else { return }
+            let normalized = CGPoint(x: (point.x - bounds.minX) / bounds.width,
+                                     y: 1 - (point.y - bounds.minY) / bounds.height)
+            if isClick {
+                self.compositor?.focusZoom(at: normalized)
+            } else {
+                self.compositor?.followZoomCursor(at: normalized)
+            }
+        }
+    }
+
     private func teardown() async {
+        if let zoomMonitor { NSEvent.removeMonitor(zoomMonitor) }
+        zoomMonitor = nil
         microphoneLevel = 0
         screen = nil; compositor = nil; mixer = nil; writer = nil
         startDate = nil
@@ -802,7 +876,21 @@ final class RecordingController: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.directoryURL = outputFolder
         if panel.runModal() == .OK, let url = panel.url {
-            outputFolder = url
+            do {
+                let bookmark = try url.bookmarkData(options: .withSecurityScope,
+                                                     includingResourceValuesForKeys: nil,
+                                                     relativeTo: nil)
+                guard url.startAccessingSecurityScopedResource() else {
+                    status = "Could not access that folder. Choose another folder."
+                    return
+                }
+                scopedOutputFolder?.stopAccessingSecurityScopedResource()
+                scopedOutputFolder = url
+                outputFolder = url
+                UserDefaults.standard.set(bookmark, forKey: Self.outputFolderBookmarkKey)
+            } catch {
+                status = "Could not save output folder: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -811,9 +899,18 @@ final class RecordingController: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.jpeg, .png, .heic, .heif, .tiff]
         if panel.runModal() == .OK, let url = panel.url {
-            background = .custom(url)
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let saved = try BackgroundOption.saveImage(url)
+                savedBackgrounds = BackgroundOption.savedImages()
+                background = saved
+            } catch {
+                status = "Could not save background: \(error.localizedDescription)"
+                AppLog.log("Background import failed: \(error)")
+            }
         }
     }
 

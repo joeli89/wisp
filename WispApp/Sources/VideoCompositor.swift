@@ -116,6 +116,93 @@ final class VideoCompositor {
         lock.lock(); latestCamera = nil; lock.unlock()
     }
 
+    private var zoomPoint = CGPoint(x: 0.5, y: 0.5)
+    private var zoomCursor: CGPoint?
+    private var zoomClickTime: CFTimeInterval = -.infinity
+    private var zoomScale: CGFloat = 1
+    private var zoomCenter = CGPoint(x: 0.5, y: 0.5)
+    private var zoomFrameTime: CFTimeInterval?
+    private var zoomScaleVelocity: CGFloat = 0
+    private var zoomVelocity = CGPoint.zero
+    private let zoomMagnification: CGFloat = 1.35
+
+    private func smooth(_ value: inout CGFloat, velocity: inout CGFloat,
+                        target: CGFloat, dt: CGFloat, response: CGFloat) {
+        let omega = 2 / response
+        let delta = value - target
+        let impulse = velocity + omega * delta
+        let decay = exp(-omega * dt)
+        value = target + (delta + impulse * dt) * decay
+        velocity = (velocity - omega * impulse * dt) * decay
+    }
+
+    func focusZoom(at point: CGPoint) {
+        lock.lock()
+        let now = CACurrentMediaTime()
+        let nearby = abs(point.x - zoomPoint.x) < 0.22 && abs(point.y - zoomPoint.y) < 0.22
+        if now - zoomClickTime >= 3 || !nearby { zoomPoint = point }
+        zoomCursor = nil
+        zoomClickTime = now
+        lock.unlock()
+    }
+
+    func followZoomCursor(at point: CGPoint) {
+        lock.lock()
+        let now = CACurrentMediaTime()
+        if now - zoomClickTime < 3 {
+            let previous = zoomCursor ?? zoomPoint
+            if hypot(point.x - previous.x, point.y - previous.y) > 0.004 {
+                zoomCursor = point
+                zoomClickTime = now
+            }
+        }
+        lock.unlock()
+    }
+
+    private func zoomed(_ image: CIImage) -> CIImage {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        // Cursor tracking moves the target only beyond the central 64% of the viewport.
+        if now - zoomClickTime < 3, let cursor = zoomCursor {
+            let half: CGFloat = 0.5 / zoomMagnification
+            let safe: CGFloat = 0.32 / zoomMagnification
+            let center = CGPoint(x: min(1 - half, max(half, zoomPoint.x)),
+                                 y: min(1 - half, max(half, zoomPoint.y)))
+            zoomPoint.x = min(1 - half, max(half,
+                min(cursor.x + safe, max(cursor.x - safe, center.x))))
+            zoomPoint.y = min(1 - half, max(half,
+                min(cursor.y + safe, max(cursor.y - safe, center.y))))
+        }
+        let point = zoomPoint
+        let active = now - zoomClickTime < 3
+        lock.unlock()
+        let dt = min(0.1, max(0, now - (zoomFrameTime ?? now)))
+        zoomFrameTime = now
+        if zoomScale == 1 && active {
+            zoomCenter = point
+            zoomVelocity = .zero
+        }
+        smooth(&zoomScale, velocity: &zoomScaleVelocity,
+               target: active ? zoomMagnification : 1, dt: CGFloat(dt),
+               response: active ? 0.32 : 0.5)
+        smooth(&zoomCenter.x, velocity: &zoomVelocity.x,
+               target: point.x, dt: CGFloat(dt), response: 0.48)
+        smooth(&zoomCenter.y, velocity: &zoomVelocity.y,
+               target: point.y, dt: CGFloat(dt), response: 0.48)
+        if !active && abs(zoomScale - 1) < 0.0001 {
+            zoomScale = 1
+            zoomScaleVelocity = 0
+        }
+        let bounds = image.extent
+        let half = 0.5 / zoomScale
+        let x = min(1 - half, max(half, zoomCenter.x))
+        let y = min(1 - half, max(half, zoomCenter.y))
+        let transform = CGAffineTransform(a: zoomScale, b: 0, c: 0, d: zoomScale,
+            tx: bounds.width * (0.5 - x * zoomScale),
+            ty: bounds.height * (0.5 - y * zoomScale))
+        return image.transformed(by: transform).cropped(to: bounds)
+    }
+
     func composite(_ src: CVPixelBuffer) -> CVPixelBuffer {
         lock.lock(); let cam = latestCamera; let isCutout = cameraIsCutout; lock.unlock()
         let hasCamera = showCamera && cam != nil
@@ -129,7 +216,7 @@ final class VideoCompositor {
 
         guard let out = makePixelBuffer(width: cw, height: ch) else { return src }
 
-        var base = CIImage(cvPixelBuffer: src)
+        var base = zoomed(CIImage(cvPixelBuffer: src))
 
         // Pre-scale sources larger than 2× the canvas. At extreme downscale
         // factors CIImage's rendering pipeline can misplace the content; a two-
